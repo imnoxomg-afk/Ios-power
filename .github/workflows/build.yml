@@ -1,0 +1,184 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/mailk/iospower app/src/main/res/values
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          echo "android.useAndroidX=true" > gradle.properties
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.mailk.iospower'
+              compileSdk 35
+              defaultConfig { applicationId 'com.mailk.iospower'; minSdk 31; targetSdk 35; versionCode 1; versionName '1.0' }
+          }
+          dependencies {
+              implementation 'dev.rikka.shizuku:api:13.1.5'
+              implementation 'dev.rikka.shizuku:provider:13.1.5'
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="iOS Power" android:theme="@style/Glass">
+              <activity android:name=".MainActivity" android:exported="true" android:excludeFromRecents="true" android:launchMode="singleTask">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+                <intent-filter>
+                  <action android:name="android.intent.action.ASSIST"/>
+                  <category android:name="android.intent.category.DEFAULT"/>
+                </intent-filter>
+              </activity>
+              <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="${applicationId}.shizuku"
+                  android:multiprocess="false" android:enabled="true" android:exported="true"
+                  android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+            <style name="Glass" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+              <item name="android:windowIsTranslucent">true</item>
+              <item name="android:windowBackground">@android:color/transparent</item>
+              <item name="android:windowBlurBehindEnabled">true</item>
+              <item name="android:windowBlurBehindRadius">60dp</item>
+              <item name="android:backgroundDimEnabled">true</item>
+              <item name="android:backgroundDimAmount">0.65</item>
+            </style>
+          </resources>
+          EOF
+          cat > app/src/main/java/com/mailk/iospower/SlideView.java <<'EOF'
+          package com.mailk.iospower;
+          import android.content.Context;
+          import android.graphics.*;
+          import android.view.MotionEvent;
+          import android.view.View;
+          public class SlideView extends View {
+              private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final String text;
+              private final int color;
+              private final Runnable action;
+              private float x;
+              private boolean drag;
+              public SlideView(Context c, String text, int color, Runnable action) {
+                  super(c);
+                  this.text = text; this.color = color; this.action = action;
+              }
+              @Override protected void onDraw(Canvas c) {
+                  float w = getWidth(), h = getHeight(), r = h / 2;
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(0x55FFFFFF);
+                  c.drawRoundRect(0, 0, w, h, r, r, p);
+                  p.setColor(Color.WHITE);
+                  p.setTextAlign(Paint.Align.CENTER);
+                  p.setTextSize(h * 0.22f);
+                  c.drawText(text, (w + h) / 2, h * 0.58f, p);
+                  float cx = r + x;
+                  c.drawCircle(cx, r, r * 0.88f, p);
+                  p.setColor(color);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeWidth(h * 0.07f);
+                  p.setStrokeCap(Paint.Cap.ROUND);
+                  float s = r * 0.38f;
+                  c.drawArc(cx - s, r - s, cx + s, r + s, -60, 300, false, p);
+                  c.drawLine(cx, r - s * 1.3f, cx, r - s * 0.2f, p);
+              }
+              @Override public boolean onTouchEvent(MotionEvent e) {
+                  float max = getWidth() - getHeight();
+                  if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                      drag = e.getX() <= getHeight();
+                      return drag;
+                  }
+                  if (!drag) return false;
+                  if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                      x = Math.max(0, Math.min(max, e.getX() - getHeight() / 2f));
+                  } else {
+                      boolean done = e.getAction() == MotionEvent.ACTION_UP && x > max * 0.9f;
+                      x = 0; drag = false;
+                      if (done) action.run();
+                  }
+                  invalidate();
+                  return true;
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/mailk/iospower/MainActivity.java <<'EOF'
+          package com.mailk.iospower;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.widget.*;
+          import java.lang.reflect.Method;
+          import rikka.shizuku.Shizuku;
+          public class MainActivity extends Activity {
+              private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setGravity(Gravity.CENTER_HORIZONTAL);
+                  root.setPadding(dp(36), dp(90), dp(36), dp(40));
+                  add(root, new SlideView(this, "اسحب لإيقاف التشغيل", 0xFFFF3B30, () -> run("svc power shutdown")), 76, 0);
+                  add(root, new SlideView(this, "اسحب لإعادة التشغيل", 0xFF34C759, () -> run("svc power reboot")), 76, 28);
+                  root.addView(new android.view.View(this), new LinearLayout.LayoutParams(1, 0, 1));
+                  add(root, button("إلغاء", this::finish), 56, 0);
+                  add(root, button("خلي زر الباور يفتحها", () -> {
+                      if (run("settings put global power_button_long_press 5"))
+                          startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+                  }), 48, 16);
+                  add(root, button("رجّع زر الباور الأصلي", () -> run("settings delete global power_button_long_press")), 48, 8);
+                  setContentView(root);
+                  if (ready() && Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) Shizuku.requestPermission(1);
+              }
+              private void add(LinearLayout root, android.view.View v, int height, int top) {
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(height));
+                  lp.topMargin = dp(top);
+                  root.addView(v, lp);
+              }
+              private Button button(String text, Runnable action) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setOnClickListener(v -> action.run());
+                  return b;
+              }
+              private boolean ready() { return Shizuku.pingBinder(); }
+              private boolean run(String cmd) {
+                  try {
+                      if (!ready() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                          Toast.makeText(this, "شغّل Shizuku وانطي الصلاحية", Toast.LENGTH_LONG).show();
+                          if (ready()) Shizuku.requestPermission(1);
+                          return false;
+                      }
+                      Method m = Shizuku.class.getDeclaredMethod("newProcess", String[].class, String[].class, String.class);
+                      m.setAccessible(true);
+                      m.invoke(null, new String[]{"sh", "-c", cmd}, null, null);
+                      return true;
+                  } catch (Exception e) {
+                      Toast.makeText(this, e.toString(), Toast.LENGTH_LONG).show();
+                      return false;
+                  }
+              }
+          }
+          EOF
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iOS-Power
+          path: app/build/outputs/apk/debug/app-debug.apk
+concurrency:
